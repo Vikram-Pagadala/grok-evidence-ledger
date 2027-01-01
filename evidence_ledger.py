@@ -1,9 +1,12 @@
 """An offline, human-reviewed ledger of claims and their source references."""
 import argparse
+import csv
 import html
+import io
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -208,10 +211,36 @@ def markdown(report):
     return "\n".join(lines) + "\n"
 
 
+def csv_text(value):
+    """Make a possibly formula-like note inert without spreadsheet-specific escapes."""
+    probe = unicodedata.normalize("NFKC", value)
+    stripped = probe.lstrip()
+    leading = probe[:len(probe) - len(stripped)]
+    if (stripped.startswith(("=", "+", "-", "@", "'"))
+            or any(char in "\t\r\n" for char in leading)
+            or (stripped and unicodedata.category(stripped[0]) == "Cf")):
+        # Do not depend on a spreadsheet preserving an apostrophe escape.
+        # JSON retains the original note.
+        return "[text] " + value
+    return value
+
+
+def csv_report(report):
+    """Export one row per claim with counts, claim findings and review metadata."""
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    writer.writerow(("id", "citation_count", "finding_codes", "review_status", "review_note"))
+    for claim in report["claims"]:
+        writer.writerow((claim["id"], len(claim["citations"]),
+                         ";".join(f["code"] for f in claim["findings"]),
+                         claim["review_status"], csv_text(claim["review_note"])))
+    return output.getvalue()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ledger", help="path to a manually curated JSON ledger")
-    parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    parser.add_argument("--format", choices=("markdown", "json", "csv"), default="markdown")
     args = parser.parse_args(argv)
     try:
         report = audit(read_ledger(args.ledger))
@@ -222,6 +251,15 @@ def main(argv=None):
         return 2
     if args.format == "json":
         print(json.dumps(report, indent=2, ensure_ascii=True))
+    elif args.format == "csv":
+        output = csv_report(report)
+        # Write UTF-8 and exact CSV newlines even on Windows when redirected.
+        # In-memory text streams (e.g. a caller's StringIO) have no buffer.
+        binary = getattr(sys.stdout, "buffer", None)
+        if binary is None:
+            sys.stdout.write(output)
+        else:
+            binary.write(output.encode("utf-8"))
     else:
         print(markdown(report), end="")
     return 1 if report["findings"] else 0

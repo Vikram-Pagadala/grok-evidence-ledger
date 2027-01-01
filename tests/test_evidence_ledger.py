@@ -1,4 +1,7 @@
 import copy
+from contextlib import redirect_stdout
+import csv
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -6,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from evidence_ledger import audit, canonical_url, LedgerError, markdown, read_ledger
+from evidence_ledger import audit, canonical_url, LedgerError, main, markdown, read_ledger
 
 ROOT = Path(__file__).resolve().parents[1]
 CLEAN = json.loads((ROOT / "examples/clean.json").read_text())
@@ -180,6 +183,86 @@ class CliTests(unittest.TestCase):
             result = self.run_cli(p, "--format", "json")
             self.assertEqual(result.returncode, 2)
             self.assertIn("claims[1].review_status", result.stderr)
+
+    def test_csv_has_one_row_per_claim_and_keeps_findings_exit_code(self):
+        clean = self.run_cli(ROOT / "examples/clean.json", "--format", "csv")
+        self.assertEqual(clean.returncode, 0)
+        self.assertEqual(list(csv.DictReader(io.StringIO(clean.stdout))), [
+            {"id": "c1", "citation_count": "1", "finding_codes": "",
+             "review_status": "unreviewed", "review_note": "Check the linked notes before publishing."}])
+        review = self.run_cli(ROOT / "examples/review.json", "--format", "csv")
+        self.assertEqual(review.returncode, 1)
+        self.assertFalse(review.stderr)
+        rows = list(csv.DictReader(io.StringIO(review.stdout)))
+        self.assertEqual([row["id"] for row in rows], ["c1", "c2", "c3"])
+        self.assertEqual([row["citation_count"] for row in rows], ["1", "0", "0"])
+        self.assertEqual([row["finding_codes"] for row in rows], [
+            "duplicate-reference;duplicate-reference", "unknown-reference;missing-citation",
+            "missing-citation"])
+        self.assertNotIn("https://", review.stdout)
+
+    def test_csv_round_trips_quotes_commas_unicode_and_line_endings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "review.json"
+            data = copy.deepcopy(CLEAN)
+            note = 'Revisão, "exemplo"\r\n新しい行\nवरची ओळ'
+            data["claims"][0].update(review_note=note, review_status="disputed")
+            p.write_text(json.dumps(data), encoding="utf-8")
+            result = subprocess.run([sys.executable, str(ROOT / "evidence_ledger.py"),
+                                     str(p), "--format", "csv"], capture_output=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse(result.stderr)
+            rows = list(csv.DictReader(io.StringIO(result.stdout.decode("utf-8"), newline="")))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["review_note"], note)
+            self.assertEqual(rows[0]["review_status"], "disputed")
+
+    def test_csv_formula_like_cells_are_inert_but_json_retains_the_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "review.json"
+            data = copy.deepcopy(CLEAN)
+            notes = ["=1+2", "+1", "-1", "@example", "  =1+2", "\tplain", "  \rplain",
+                     "\nplain", "＝1", "＋1", "－1", "＠example", "'=1", "\ufeff=1",
+                     '=1",;@example']
+            for note in notes:
+                with self.subTest(note=note):
+                    data["claims"][0]["review_note"] = note
+                    p.write_text(json.dumps(data), encoding="utf-8")
+                    result = subprocess.run([sys.executable, str(ROOT / "evidence_ledger.py"),
+                                             str(p), "--format", "csv"], capture_output=True)
+                    self.assertEqual(result.returncode, 0)
+                    rows = list(csv.DictReader(io.StringIO(result.stdout.decode("utf-8"), newline="")))
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(len(rows[0]), 5)
+                    self.assertEqual(rows[0]["review_note"], "[text] " + note)
+                    json_result = self.run_cli(p, "--format", "json")
+                    self.assertEqual(json.loads(json_result.stdout)["claims"][0]["review_note"], note)
+
+    def test_csv_registry_findings_keep_exit_one_without_claim_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "registry.json"
+            data = copy.deepcopy(CLEAN)
+            data["sources"].append({**data["sources"][0], "id": "alternate"})
+            p.write_text(json.dumps(data), encoding="utf-8")
+            result = self.run_cli(p, "--format", "csv")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(list(csv.DictReader(io.StringIO(result.stdout)))[0]["finding_codes"], "")
+
+    def test_csv_can_write_to_an_in_memory_text_stream(self):
+        output = io.StringIO(newline="")
+        with redirect_stdout(output):
+            status = main([str(ROOT / "examples/clean.json"), "--format", "csv"])
+        self.assertEqual(status, 0)
+        self.assertEqual(list(csv.DictReader(io.StringIO(output.getvalue())))[0]["id"], "c1")
+
+    def test_csv_invalid_input_has_no_partial_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad.json"
+            p.write_text('{"sources": MALFORMED}', encoding="utf-8")
+            result = self.run_cli(p, "--format", "csv")
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(result.stdout)
+            self.assertIn("Input error", result.stderr)
 
     def test_cli_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:

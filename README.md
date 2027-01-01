@@ -1,6 +1,6 @@
 # Grok Evidence Ledger
 
-Offline citation coverage checks for human-reviewed research notes, including claims copied from Grok responses. Keep a source registry, link claims to explicit source IDs, find gaps or duplicate references, and produce a Markdown review sheet. No account, API key, dependency, or network request is needed.
+Offline citation coverage checks for human-reviewed research notes, including claims copied from Grok responses. Keep a source registry, link claims to explicit source IDs, find gaps or duplicate references, and produce a Markdown review sheet or CSV review table. No account, API key, dependency, or network request is needed.
 
 **Independent, unofficial project.** Not affiliated with or endorsed by Grok or xAI.
 
@@ -15,6 +15,7 @@ Requires Python 3.10 or newer. From a clone of this repository:
 ```sh
 python evidence_ledger.py examples/clean.json
 python evidence_ledger.py examples/review.json --format json
+python evidence_ledger.py examples/review.json --format csv > review.csv
 python evidence_ledger.py examples/review.json > report.md
 python -m unittest discover -s tests -v
 ```
@@ -63,6 +64,28 @@ Review status never changes citation coverage, automated findings, or the audit'
 
 Repeated use of a source across different claims is fine. Unreferenced sources are listed separately as information, not findings. Normalization is deliberately conservative: scheme and host case, default port, empty path, and fragment only; it does not sort queries, resolve redirects, or infer that two distinct paths are the same.
 
+### CSV review export
+
+Use `--format csv` for a UTF-8 table with one row per claim, in input order.
+The columns are `id`, `citation_count` (distinct known source URLs, like the
+audit), `finding_codes` (semicolon-separated codes in finding order, including
+repeated findings), `review_status` and `review_note`. Registry-level findings
+such as duplicate sources still affect the exit status but have no claim row;
+use the Markdown or JSON report for those details. Claim prose and source URLs
+are not included.
+
+For spreadsheet formula-injection defense, all fields are CSV-quoted, and the
+export adds a visible `[text] ` prefix to notes that could be interpreted as
+formulas or escape syntax. This includes leading `=`, `+`, `-`, `@` (also
+Unicode compatibility forms), apostrophes, and leading tabs, carriage returns,
+newlines or invisible format characters. Leading whitespace is ignored when
+checking for those characters. The prefix is part of the exported text, not
+a spreadsheet-specific escape. Quotes, commas, Unicode and embedded newlines
+are otherwise preserved. Use JSON for exact original notes, and import CSV
+columns as text when using a spreadsheet. This defense is not a guarantee
+for all spreadsheet editors or for files changed and re-exported later
+([OWASP guidance](https://owasp.org/www-community/attacks/CSV_Injection)).
+
 ### Exit codes
 
 - 0: structurally valid ledger, no findings.
@@ -71,7 +94,7 @@ Repeated use of a source across different claims is fine. Unreferenced sources a
 
 ### Limitations and privacy
 
-This is a checklist, not a fact checker. It does not retrieve pages, evaluate sources, verify reachability, extract citations automatically, authenticate, or call a model. The Markdown and JSON contain the submitted claims, URLs, and reviewer notes. Keep sensitive input and reports local; don't commit them or share without inspection. URLs are displayed as code in the Markdown and the tool never visits them. The examples intentionally use example.com and example.org.
+This is a checklist, not a fact checker. It does not retrieve pages, evaluate sources, verify reachability, extract citations automatically, authenticate, or call a model. The Markdown and JSON contain the submitted claims, URLs, and reviewer notes. The CSV also contains reviewer notes. Keep sensitive input and reports local; don't commit them or share without inspection. URLs are displayed as code in the Markdown and the tool never visits them. The examples intentionally use example.com and example.org.
 
 ## Contributing
 
